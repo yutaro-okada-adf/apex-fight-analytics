@@ -12,27 +12,38 @@
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&family=Noto+Sans+JP:wght@400;500;700;900&display=swap');
     body {
       font-family: 'Inter', 'Noto Sans JP', sans-serif;
-      background-color: #090d16;
-      color: #f8fafc;
+      background-color: #F4F5F7;
+      color: #111827;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: #0f172a; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    ::-webkit-scrollbar-track { background: #E5E7EB; }
+    ::-webkit-scrollbar-thumb { background: #9CA3AF; border-radius: 3px; }
   </style>
 </head>
 <body>
   <div id="root"></div>
 
   <script type="text/babel">
-    const { useState, useEffect, useMemo, useCallback } = React;
+    const { useState, useEffect, useMemo } = React;
 
     // =========================================================================
-    // 【設定エリア】チーム専用パスコード ＆ Googleスプレッドシート連携URL
+    // ★ 1. チームログインアカウント＆システム設定（ここを自由に編集できます）
     // =========================================================================
-    const TEAM_PASSCODE = "ADDFORM2026";
-    const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycby-pPy-gDyiDTcOAXlfORLi6I0cdpTIKcHA2q36iaTUgmBFwZxqXcKXQNe51P7zj9Jy/exec";
-    // =========================================================================
+    const TEAM_USERS = [
+      { id: "coach", pass: "addform2026", name: "コーチ" },
+      { id: "player1", pass: "apex1111", name: "選手A" },
+      { id: "analyst", pass: "data9999", name: "アナリスト" }
+    ];
 
+    // 24時間ごとに再ログインを要求する設定（ミリ秒）
+    const SESSION_DURATION_MS = 24 * 60 * 60 * 1000;
+
+    // Google Apps Script のウェブアプリURLをここに貼ると全員自動で繋がります
+    const DEFAULT_GAS_URL = "";
+
+    // =========================================================================
+    // ★ 2. 選択肢マスタ（Excelの「Master」シートと同じ項目）
+    // =========================================================================
     const MASTER = {
       situation: ["攻め", "受け"],
       result: ["勝ち", "負け", "漁夫負け"],
@@ -42,380 +53,368 @@
         "スキル・ウルト差",
         "地形・高所不利",
         "情報不足・奇襲",
-        "純粋な撃ち合い",
+        "純粋な撃ち合い"
       ],
       duration: ["30秒以内", "30秒超"],
       terrain: [
         "室内・建物",
         "遮蔽あり中距離",
         "平地・開けた場所",
-        "高所・低所",
+        "高所・低所"
       ],
-      initiative: ["味方が先手", "敵が先手", "五分"],
+      initiative: ["味方が先手", "敵が先手", "五分"]
     };
 
-    const INITIAL_LOGS = [
-      {
-        id: "5",
-        rowNumber: 5,
-        match: "12/10 R1 (例)",
-        situation: "攻め",
-        result: "勝ち",
-        cause: "スキル・ウルト差",
-        duration: "30秒以内",
-        terrain: "室内・建物",
-        initiative: "味方が先手",
-        memo: "ウルト合わせが綺麗に決まった",
-      },
-      {
-        id: "6",
-        rowNumber: 6,
-        match: "12/10 R2 (例)",
-        situation: "攻め",
-        result: "負け",
-        cause: "展開・射線負け",
-        duration: "30秒超",
-        terrain: "遮蔽あり中距離",
-        initiative: "敵が先手",
-        memo: "横展開のケアが遅れてクロスを通された",
-      },
-      {
-        id: "7",
-        rowNumber: 7,
-        match: "12/10 R3 (例)",
-        situation: "受け",
-        result: "漁夫負け",
-        cause: "単体孤立",
-        duration: "30秒超",
-        terrain: "平地・開けた場所",
-        initiative: "五分",
-        memo: "1人前に出すぎてダウンし戦闘が長引いた",
-      },
+    const SAMPLE_LOGS = [
+      { match: "12/10 R1", situation: "攻め", result: "勝ち", cause: "スキル・ウルト差", duration: "30秒以内", terrain: "室内・建物", initiative: "味方が先手", memo: "ウルト合わせ成功" },
+      { match: "12/10 R2", situation: "受け", result: "漁夫負け", cause: "展開・射線負け", duration: "30秒超", terrain: "平地・開けた場所", initiative: "五分", memo: "交戦が長引き別部隊に挟まれた" },
+      { match: "12/10 R3", situation: "攻め", result: "負け", cause: "単体孤立", duration: "30秒超", terrain: "遮蔽あり中距離", initiative: "敵が先手", memo: "先頭が単独で詰めてフォーカス被弾" }
     ];
 
-    const STORAGE_KEY = "addform_apex_fight_logs_v4";
-    const AUTH_KEY = "addform_apex_auth_unlocked";
-    const GAS_CFG_KEY = "addform_gas_webapp_url";
-
     function App() {
-      const [isUnlocked, setIsUnlocked] = useState(() => {
+      // --- 認証状態（24時間有効期限チェック付き） ---
+      const [currentUser, setCurrentUser] = useState(() => {
+        const saved = localStorage.getItem("addform_apex_user_v3");
+        if (!saved) return null;
         try {
-          return sessionStorage.getItem(AUTH_KEY) === "true";
+          const parsed = JSON.parse(saved);
+          if (Date.now() - parsed.loginTime > SESSION_DURATION_MS) {
+            localStorage.removeItem("addform_apex_user_v3");
+            return null;
+          }
+          return parsed;
         } catch {
-          return false;
+          return null;
         }
       });
+
+      const [idInput, setIdInput] = useState("");
       const [passInput, setPassInput] = useState("");
-      const [authError, setAuthError] = useState("");
+      const [authError, setAuthError] = useState(false);
 
-      const [gasUrl, setGasUrl] = useState(() => {
-        if (GAS_WEBAPP_URL) return GAS_WEBAPP_URL;
-        try {
-          return localStorage.getItem(GAS_CFG_KEY) || "";
-        } catch {
-          return "";
+      // 画面を開きっぱなしでも24時間経過したら自動ロック
+      useEffect(() => {
+        if (!currentUser) return;
+        const timer = setInterval(() => {
+          const saved = localStorage.getItem("addform_apex_user_v3");
+          if (!saved) {
+            setCurrentUser(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(saved);
+            if (Date.now() - parsed.loginTime > SESSION_DURATION_MS) {
+              localStorage.removeItem("addform_apex_user_v3");
+              setCurrentUser(null);
+            }
+          } catch {
+            setCurrentUser(null);
+          }
+        }, 60 * 1000);
+        return () => clearInterval(timer);
+      }, [currentUser]);
+
+      const handleLogin = (e) => {
+        e.preventDefault();
+        const matched = TEAM_USERS.find(
+          (u) => u.id === idInput.trim() && u.pass === passInput
+        );
+        if (matched) {
+          const session = { id: matched.id, name: matched.name, loginTime: Date.now() };
+          localStorage.setItem("addform_apex_user_v3", JSON.stringify(session));
+          setCurrentUser(session);
+          setAuthError(false);
+        } else {
+          setAuthError(true);
         }
-      });
+      };
 
-      const [showSyncModal, setShowSyncModal] = useState(false);
-      const [tempUrl, setTempUrl] = useState(gasUrl);
-      const [syncStatus, setSyncStatus] = useState("local");
+      const handleLogout = () => {
+        localStorage.removeItem("addform_apex_user_v3");
+        setCurrentUser(null);
+        setIdInput("");
+        setPassInput("");
+      };
+
+      // --- スプレッドシート連携＆ログ状態 ---
+      const [gasUrl, setGasUrl] = useState(() => {
+        return DEFAULT_GAS_URL || localStorage.getItem("addform_gas_url") || "";
+      });
+      const [showSettings, setShowSettings] = useState(false);
+      const [tempGasUrl, setTempGasUrl] = useState(gasUrl);
 
       const [logs, setLogs] = useState(() => {
-        try {
-          const saved = localStorage.getItem(STORAGE_KEY);
-          return saved ? JSON.parse(saved) : INITIAL_LOGS;
-        } catch {
-          return INITIAL_LOGS;
-        }
+        const local = localStorage.getItem("addform_apex_logs_local");
+        return local ? JSON.parse(local) : SAMPLE_LOGS;
       });
+      const [loading, setLoading] = useState(false);
+      const [syncStatus, setSyncStatus] = useState("idle"); // idle | syncing | ok | error
+      const [statusMsg, setStatusMsg] = useState("");
 
-      const [activeTab, setActiveTab] = useState("dashboard");
-      const [form, setForm] = useState({
-        match: "",
-        situation: "攻め",
-        result: "勝ち",
-        cause: "展開・射線負け",
-        duration: "30秒以内",
-        terrain: "室内・建物",
-        initiative: "味方が先手",
-        memo: "",
-      });
+      // 入力フォーム状態
+      const [match, setMatch] = useState("");
+      const [situation, setSituation] = useState("攻め");
+      const [result, setResult] = useState("勝ち");
+      const [cause, setCause] = useState(MASTER.cause[0]);
+      const [duration, setDuration] = useState("30秒以内");
+      const [terrain, setTerrain] = useState(MASTER.terrain[0]);
+      const [initiative, setInitiative] = useState("味方が先手");
+      const [memo, setMemo] = useState("");
 
-      const fetchSheetLogs = useCallback(async () => {
-        if (!gasUrl) {
-          setSyncStatus("local");
-          return;
-        }
+      // スプレッドシートから最新データ取得
+      const fetchLogs = async (targetUrl = gasUrl) => {
+        if (!targetUrl) return;
+        setLoading(true);
         setSyncStatus("syncing");
         try {
-          const res = await fetch(gasUrl);
-          const json = await res.json();
-          if (json.status === "ok" && Array.isArray(json.logs)) {
-            setLogs(json.logs);
-            setSyncStatus("synced");
+          const res = await fetch(targetUrl);
+          const data = await res.json();
+          if (data.status === "ok" && Array.isArray(data.logs)) {
+            setLogs(data.logs);
+            localStorage.setItem("addform_apex_logs_local", JSON.stringify(data.logs));
+            setSyncStatus("ok");
+            setStatusMsg("スプレッドシート同期完了");
           } else {
-            setSyncStatus("error");
+            throw new Error(data.message || "取得エラー");
           }
         } catch (err) {
-          console.error("GAS fetch error:", err);
           setSyncStatus("error");
-        }
-      }, [gasUrl]);
-
-      useEffect(() => {
-        if (!isUnlocked) return;
-        fetchSheetLogs();
-      }, [isUnlocked, fetchSheetLogs]);
-
-      useEffect(() => {
-        if (!gasUrl) {
-          try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(logs));
-          } catch (e) {
-            console.error(e);
-          }
-        }
-      }, [logs, gasUrl]);
-
-      const handleUnlock = (e) => {
-        e.preventDefault();
-        if (passInput === TEAM_PASSCODE) {
-          setIsUnlocked(true);
-          setAuthError("");
-          try {
-            sessionStorage.setItem(AUTH_KEY, "true");
-          } catch {}
-        } else {
-          setAuthError("パスコードが一致しません。チーム管理者に確認してください。");
+          setStatusMsg("接続エラー: URL設定を確認してください");
+        } finally {
+          setLoading(false);
         }
       };
 
-      const handleLock = () => {
-        setIsUnlocked(false);
-        setPassInput("");
-        try {
-          sessionStorage.removeItem(AUTH_KEY);
-        } catch {}
-      };
+      useEffect(() => {
+        if (currentUser && gasUrl) {
+          fetchLogs(gasUrl);
+        }
+      }, [currentUser, gasUrl]);
 
-      const handleAdd = async (e) => {
+      // 新規ファイト追加
+      const handleAddLog = async (e) => {
         e.preventDefault();
-        const matchName = form.match.trim() || `Match #${logs.length + 1}`;
-        const newItem = {
-          ...form,
-          id: String(Date.now()),
-          match: matchName,
+        const newEntry = {
+          match: match.trim() || "未記入",
+          situation,
+          result,
+          cause,
+          duration,
+          terrain,
+          initiative,
+          memo: memo.trim()
         };
 
+        const updated = [...logs, newEntry];
+        setLogs(updated);
+        localStorage.setItem("addform_apex_logs_local", JSON.stringify(updated));
+        setMemo("");
+
         if (gasUrl) {
           setSyncStatus("syncing");
-          setLogs((prev) => [newItem, ...prev]);
-          setForm({ ...form, match: "", memo: "" });
-
           try {
             await fetch(gasUrl, {
               method: "POST",
               mode: "no-cors",
-              headers: { "Content-Type": "text/plain" },
-              body: JSON.stringify({ action: "add", item: newItem }),
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "add", row: newEntry })
             });
-            setTimeout(() => {
-              fetchSheetLogs();
-            }, 1200);
+            setTimeout(() => fetchLogs(gasUrl), 1200);
           } catch (err) {
-            console.error("GAS post error:", err);
             setSyncStatus("error");
+            setStatusMsg("送信エラー");
           }
-        } else {
-          setLogs([newItem, ...logs]);
-          setForm({ ...form, match: "", memo: "" });
         }
       };
 
-      const handleDelete = async (log) => {
+      // ログ削除
+      const handleDeleteLog = async (index) => {
+        if (!window.confirm("このファイト記録を削除しますか？")) return;
+        const updated = logs.filter((_, i) => i !== index);
+        setLogs(updated);
+        localStorage.setItem("addform_apex_logs_local", JSON.stringify(updated));
+
         if (gasUrl) {
           setSyncStatus("syncing");
-          setLogs((prev) => prev.filter((item) => item.id !== log.id));
           try {
             await fetch(gasUrl, {
               method: "POST",
               mode: "no-cors",
-              headers: { "Content-Type": "text/plain" },
-              body: JSON.stringify({
-                action: "delete",
-                rowNumber: log.rowNumber || log.id,
-                id: log.id,
-              }),
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "delete", index })
             });
-            setTimeout(() => {
-              fetchSheetLogs();
-            }, 1200);
+            setTimeout(() => fetchLogs(gasUrl), 1200);
           } catch (err) {
-            console.error("GAS delete error:", err);
             setSyncStatus("error");
           }
-        } else {
-          setLogs(logs.filter((item) => item.id !== log.id));
         }
       };
 
-      const handleResetSample = () => {
-        if (gasUrl) {
-          alert("スプレッドシート連携中はサンプルリセットは無効です。");
-          return;
-        }
-        if (window.confirm("サンプルデータ3件の状態にリセットしますか？")) {
-          setLogs(INITIAL_LOGS);
-        }
-      };
-
-      const handleSaveGasConfig = (e) => {
-        e.preventDefault();
-        const cleaned = tempUrl.trim();
-        setGasUrl(cleaned);
-        try {
-          localStorage.setItem(GAS_CFG_KEY, cleaned);
-        } catch {}
-        setShowSyncModal(false);
-      };
-
-      const handleExportCSV = () => {
-        const headers = [
-          "日付・試合",
-          "状況（攻/受）",
-          "結果",
-          "起点（主因）",
-          "交戦時間",
-          "地形・距離",
-          "先手（起点有利）",
-          "メモ（振り返り補足）",
-        ];
-        const rows = logs.map((l) =>
-          [
-            l.match,
-            l.situation,
-            l.result,
-            l.cause,
-            l.duration,
-            l.terrain,
-            l.initiative,
-            `"${(l.memo || "").replace(/"/g, '""')}"`,
-          ].join(",")
-        );
-        const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
-        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      // CSVダウンロード
+      const handleDownloadCSV = () => {
+        const headers = ["日付・試合", "状況", "結果", "起点（主因）", "交戦時間", "地形・距離", "先手", "メモ"];
+        const rows = logs.map((l) => [
+          l.match, l.situation, l.result, l.cause, l.duration, l.terrain, l.initiative, l.memo
+        ]);
+        const csv = [headers, ...rows]
+          .map((r) => r.map((v) => `"${String(v || "").replace(/"/g, '""')}"`).join(","))
+          .join("\n");
+        const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `ADD-FORM_APEX_ファイト記録_${new Date().toISOString().slice(0, 10)}.csv`;
+        a.download = `ADDFORM_APEX_Log_${new Date().toISOString().slice(0, 10)}.csv`;
         a.click();
-        URL.revokeObjectURL(url);
       };
 
+      // =========================================================================
+      // ★ 3. 自動集計ロジック（Result Bord と完全一致）
+      // =========================================================================
       const stats = useMemo(() => {
-        const calcGroup = (filterFn) => {
-          const filtered = logs.filter(filterFn);
-          const total = filtered.length;
-          const wins = filtered.filter((x) => x.result === "勝ち").length;
-          const losses = filtered.filter((x) => x.result === "負け").length;
-          const thirdParty = filtered.filter((x) => x.result === "漁夫負け").length;
-          const winRate = total > 0 ? (wins / total) * 100 : 0;
-          return { total, wins, losses, thirdParty, nonWins: losses + thirdParty, winRate };
+        const calcRate = (num, den) => (den === 0 ? 0 : (num / den) * 100);
+
+        const summarizeGroup = (subset) => {
+          const total = subset.length;
+          const win = subset.filter((l) => l.result === "勝ち").length;
+          const lose = subset.filter((l) => l.result === "負け").length;
+          const thirdParty = subset.filter((l) => l.result === "漁夫負け").length;
+          return { total, win, lose, thirdParty, winRate: calcRate(win, total) };
         };
 
-        const overall = calcGroup(() => true);
-        const attack = calcGroup((x) => x.situation === "攻め");
-        const defense = calcGroup((x) => x.situation === "受け");
+        const overall = summarizeGroup(logs);
+        const offense = summarizeGroup(logs.filter((l) => l.situation === "攻め"));
+        const defense = summarizeGroup(logs.filter((l) => l.situation === "受け"));
 
-        const totalNonWins = overall.nonWins;
+        const allLosses = logs.filter((l) => l.result !== "勝ち").length;
         const causes = MASTER.cause.map((c) => {
-          const g = calcGroup((x) => x.cause === c);
-          const lossShare = totalNonWins > 0 ? (g.nonWins / totalNonWins) * 100 : 0;
-          return { name: c, ...g, lossShare };
+          const sub = logs.filter((l) => l.cause === c);
+          const total = sub.length;
+          const win = sub.filter((l) => l.result === "勝ち").length;
+          const lossCount = sub.filter((l) => l.result !== "勝ち").length;
+          return {
+            name: c,
+            total,
+            win,
+            lossCount,
+            winRate: calcRate(win, total),
+            lossShare: calcRate(lossCount, allLosses)
+          };
         });
 
         const terrains = MASTER.terrain.map((t) => {
-          const g = calcGroup((x) => x.terrain === t);
-          const thirdPartyRate = g.total > 0 ? (g.thirdParty / g.total) * 100 : 0;
-          return { name: t, ...g, thirdPartyRate };
+          const sub = logs.filter((l) => l.terrain === t);
+          const total = sub.length;
+          const win = sub.filter((l) => l.result === "勝ち").length;
+          const lossCount = sub.filter((l) => l.result !== "勝ち").length;
+          const thirdParty = sub.filter((l) => l.result === "漁夫負け").length;
+          return {
+            name: t,
+            total,
+            win,
+            lossCount,
+            winRate: calcRate(win, total),
+            thirdPartyRate: calcRate(thirdParty, total)
+          };
         });
 
         const conditions = [
-          { label: "交戦時間：30秒以内", ...calcGroup((x) => x.duration === "30秒以内") },
-          { label: "交戦時間：30秒超", ...calcGroup((x) => x.duration === "30秒超") },
-          { label: "先手：味方が先手", ...calcGroup((x) => x.initiative === "味方が先手") },
-          { label: "先手：敵が先手", ...calcGroup((x) => x.initiative === "敵が先手") },
-          { label: "先手：五分", ...calcGroup((x) => x.initiative === "五分") },
-        ];
+          { label: "交戦時間：30秒以内", sub: logs.filter((l) => l.duration === "30秒以内") },
+          { label: "交戦時間：30秒超", sub: logs.filter((l) => l.duration === "30秒超") },
+          { label: "先手：味方が先手", sub: logs.filter((l) => l.initiative === "味方が先手") },
+          { label: "先手：敵が先手", sub: logs.filter((l) => l.initiative === "敵が先手") },
+          { label: "先手：五分", sub: logs.filter((l) => l.initiative === "五分") }
+        ].map((item) => {
+          const s = summarizeGroup(item.sub);
+          return { label: item.label, ...s };
+        });
 
-        return { overall, attack, defense, causes, terrains, conditions };
+        return { overall, offense, defense, causes, terrains, conditions };
       }, [logs]);
 
-      const winRateBadge = (total, rate) => {
-        if (total === 0) return "text-slate-400";
-        if (rate < 40) return "bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold";
-        if (rate >= 60) return "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold";
-        return "text-slate-200 font-semibold";
+      // 条件付き書式スタイル（白ベースUI向け視認性調整）
+      const getWinRateBadge = (rate, total) => {
+        if (total === 0) return "text-gray-400";
+        if (rate < 40) return "bg-red-50 text-red-700 font-bold border border-red-200";
+        if (rate >= 60) return "bg-emerald-50 text-emerald-700 font-bold border border-emerald-200";
+        return "text-gray-800 font-semibold";
       };
 
-      const lossShareBadge = (nonWins, share) => {
-        if (nonWins > 0 && share >= 30) {
-          return "bg-rose-500/25 text-rose-300 border border-rose-500/50 font-bold";
-        }
-        return "text-slate-300";
+      const getLossShareBadge = (share, lossCount) => {
+        if (lossCount === 0) return "text-gray-400";
+        if (share >= 30) return "bg-red-50 text-red-700 font-bold border border-red-200";
+        return "text-gray-700 font-medium";
       };
 
-      const resultPill = (res) => {
-        if (res === "勝ち") return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
-        if (res === "負け") return "bg-rose-500/20 text-rose-300 border-rose-500/40";
-        return "bg-amber-500/20 text-amber-300 border-amber-500/40";
-      };
-
-      if (!isUnlocked) {
+      // =========================================================================
+      // ★ 4. ログイン画面（ADD-FORM.esports モノトーン×オレンジアクセント）
+      // =========================================================================
+      if (!currentUser) {
         return (
-          <div className="min-h-screen flex items-center justify-center px-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-slate-900 via-[#090d16] to-black">
-            <div className="w-full max-w-md bg-slate-900/90 border border-slate-800 rounded-2xl p-8 shadow-2xl">
-              <div className="text-center mb-6">
-                <span className="inline-block px-3 py-1 text-xs font-black tracking-widest bg-cyan-500 text-slate-950 rounded mb-3">
-                  ADD-FORM.esports
-                </span>
-                <h1 className="text-xl font-black text-white tracking-tight">
-                  TEAM ANALYTICS ACCESS
-                </h1>
-                <p className="text-xs text-slate-400 mt-1.5">
-                  チームメンバー専用パスコードを入力してください
-                </p>
-              </div>
-
-              <form onSubmit={handleUnlock} className="space-y-4">
-                <div>
-                  <input
-                    type="password"
-                    placeholder="パスコードを入力"
-                    value={passInput}
-                    onChange={(e) => setPassInput(e.target.value)}
-                    autoFocus
-                    className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-center text-white tracking-widest font-bold focus:outline-none focus:border-cyan-400"
-                  />
-                  {authError && (
-                    <p className="text-xs text-rose-400 mt-2 text-center font-semibold">
-                      {authError}
+          <div className="min-h-screen bg-[#F4F5F7] flex flex-col items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+              {/* 上部オレンジアクセントバー */}
+              <div className="h-1.5 w-full bg-[#F97316]"></div>
+              <div className="p-8">
+                <div className="text-center mb-6">
+                  <div className="inline-flex items-center justify-center gap-1.5 mb-2">
+                    <span className="text-2xl font-black tracking-tight text-gray-900">ADD-FORM</span>
+                    <span className="text-lg font-extrabold text-[#F97316]">.esports</span>
+                  </div>
+                  <p className="text-xs font-bold tracking-wider text-gray-500 uppercase">
+                    APEX FIGHT ANALYTICS SYSTEM
+                  </p>
+                  <div className="mt-3 pt-3 border-t border-gray-100">
+                    <p className="text-xs text-gray-600 font-medium">
+                      あなたの『カタチ』に新しい <span className="text-[#F97316] font-black">＋</span> を。
                     </p>
-                  )}
+                  </div>
                 </div>
 
-                <button
-                  type="submit"
-                  className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-sm tracking-wider transition shadow-lg shadow-cyan-500/20"
-                >
-                  ロック解除してダッシュボードへ
-                </button>
-              </form>
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                      ログイン ID
+                    </label>
+                    <input
+                      type="text"
+                      value={idInput}
+                      onChange={(e) => setIdInput(e.target.value)}
+                      placeholder="例: coach"
+                      className="w-full px-4 py-3 rounded-lg bg-gray-50 border border-gray-300 text-gray-900 text-sm focus:outline-none focus:bg-white focus:border-[#F97316] transition"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                      パスワード
+                    </label>
+                    <input
+                      type="password"
+                      value={passInput}
+                      onChange={(e) => setPassInput(e.target.value)}
+                      placeholder="パスワードを入力"
+                      className="w-full px-4 py-3 rounded-lg bg-gray-50 border border-gray-300 text-gray-900 text-sm focus:outline-none focus:bg-white focus:border-[#F97316] transition"
+                      required
+                    />
+                  </div>
 
-              <div className="mt-6 pt-4 border-t border-slate-800/80 text-center">
-                <p className="text-[11px] text-slate-500">
-                  初期パスコード: <code className="text-slate-400">ADDFORM2026</code>
+                  {authError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                      IDまたはパスワードが正しくありません。
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white font-bold text-sm tracking-wide transition flex items-center justify-center gap-2 shadow-sm"
+                  >
+                    <span>ダッシュボードへログイン</span>
+                    <span className="text-[#F97316] font-black">＋</span>
+                  </button>
+                </form>
+
+                <p className="mt-6 text-center text-[11px] text-gray-400">
+                  ※ セキュリティ保護のため24時間ごとに再認証が必要です
                 </p>
               </div>
             </div>
@@ -423,412 +422,392 @@
         );
       }
 
+      // =========================================================================
+      // ★ 5. メインダッシュボード画面（ADD-FORM スタイル）
+      // =========================================================================
       return (
-        <div className="min-h-screen pb-16">
-          <header className="border-b border-slate-800 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className="px-2 py-0.5 text-xs font-black tracking-wider bg-cyan-500 text-slate-950 rounded">
-                    ADD-FORM.esports
-                  </span>
-                  {syncStatus === "synced" && (
-                    <span className="px-2 py-0.5 text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-full">
-                      ● Googleスプレッドシート（Logシート）同期中
-                    </span>
-                  )}
-                  {syncStatus === "syncing" && (
-                    <span className="px-2 py-0.5 text-[11px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 rounded-full">
-                      ↻ スプレッドシート通信中...
-                    </span>
-                  )}
-                  {syncStatus === "error" && (
-                    <span className="px-2 py-0.5 text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 rounded-full">
-                      × スプレッドシート接続エラー
-                    </span>
-                  )}
-                  {syncStatus === "local" && (
-                    <span className="px-2 py-0.5 text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700 rounded-full">
-                      端末ローカル保存モード
-                    </span>
-                  )}
+        <div className="min-h-screen bg-[#F4F5F7] text-gray-900 pb-12">
+          {/* トップナビゲーションバー */}
+          <header className="bg-white border-b border-gray-200 sticky top-0 z-30">
+            <div className="h-1 w-full bg-[#F97316]"></div>
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex items-baseline gap-1">
+                  <span className="text-xl font-black tracking-tight text-gray-900">ADD-FORM</span>
+                  <span className="text-sm font-extrabold text-[#F97316]">.esports</span>
                 </div>
-                <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">
-                  APEX ファイト分析 自動集計ダッシュボード
-                </h1>
+                <span className="hidden sm:inline-block h-4 w-[1px] bg-gray-300"></span>
+                <span className="text-xs sm:text-sm font-bold text-gray-600">
+                  APEX ファイト分析ダッシュボード
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {gasUrl && (
+                {/* 同期ステータス表示 */}
+                {gasUrl ? (
                   <button
-                    onClick={fetchSheetLogs}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 transition"
+                    onClick={() => fetchLogs(gasUrl)}
+                    disabled={loading}
+                    className="px-3 py-1.5 rounded-md text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-300 transition flex items-center gap-1.5"
                   >
-                    ↻ 最新データ取得
+                    <span className={`w-2 h-2 rounded-full ${syncStatus === "error" ? "bg-red-500" : "bg-emerald-500"}`}></span>
+                    <span>{loading ? "同期中..." : "↻ 最新データ取得"}</span>
                   </button>
+                ) : (
+                  <span className="px-2.5 py-1 rounded text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    ローカル保存モード
+                  </span>
                 )}
+
                 <button
                   onClick={() => {
-                    setTempUrl(gasUrl);
-                    setShowSyncModal(true);
+                    setTempGasUrl(gasUrl);
+                    setShowSettings(!showSettings);
                   }}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-950/80 hover:bg-cyan-900/80 text-cyan-300 border border-cyan-700/60 transition"
+                  className="px-3 py-1.5 rounded-md text-xs font-bold bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 transition"
                 >
-                  スプレッドシート連携設定
+                  ⚙ 連携設定
                 </button>
+
                 <button
-                  onClick={handleExportCSV}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                  onClick={handleDownloadCSV}
+                  className="px-3 py-1.5 rounded-md text-xs font-bold bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 transition"
                 >
-                  CSV書き出し
+                  CSV出力
                 </button>
-                <button
-                  onClick={handleLock}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800 transition"
-                >
-                  ロック
-                </button>
+
+                {/* ログイン中ユーザー＆ログアウト */}
+                <div className="flex items-center gap-2 pl-2 border-l border-gray-200">
+                  <span className="text-xs font-bold text-gray-700">
+                    {currentUser.name}
+                  </span>
+                  <button
+                    onClick={handleLogout}
+                    className="px-2.5 py-1 rounded text-xs font-bold bg-gray-900 hover:bg-gray-700 text-white transition"
+                  >
+                    ログアウト
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-6 border-t border-slate-800/70 text-sm">
-              <button
-                onClick={() => setActiveTab("dashboard")}
-                className={`py-2.5 font-bold border-b-2 transition ${
-                  activeTab === "dashboard"
-                    ? "border-cyan-400 text-cyan-400"
-                    : "border-transparent text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                集計ダッシュボード & クイック入力
-              </button>
-              <button
-                onClick={() => setActiveTab("logs")}
-                className={`py-2.5 font-bold border-b-2 transition ${
-                  activeTab === "logs"
-                    ? "border-cyan-400 text-cyan-400"
-                    : "border-transparent text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                記録ログ一覧 ({logs.length}件)
-              </button>
-            </div>
+            {/* スプレッドシートURL設定パネル */}
+            {showSettings && (
+              <div className="bg-gray-50 border-t border-gray-200 px-4 sm:px-6 py-4">
+                <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  <div className="flex-1">
+                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                      Google Apps Script ウェブアプリURL（複数人共有用）
+                    </label>
+                    <input
+                      type="text"
+                      value={tempGasUrl}
+                      onChange={(e) => setTempGasUrl(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/...../exec"
+                      className="w-full px-3 py-2 rounded-md bg-white border border-gray-300 text-xs text-gray-900 focus:outline-none focus:border-[#F97316]"
+                    />
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <button
+                      onClick={() => {
+                        localStorage.setItem("addform_gas_url", tempGasUrl.trim());
+                        setGasUrl(tempGasUrl.trim());
+                        setShowSettings(false);
+                      }}
+                      className="px-4 py-2 rounded-md bg-[#F97316] hover:bg-orange-600 text-white text-xs font-bold transition"
+                    >
+                      保存して接続
+                    </button>
+                    <button
+                      onClick={() => setShowSettings(false)}
+                      className="px-3 py-2 rounded-md bg-white border border-gray-300 text-gray-600 text-xs font-bold"
+                    >
+                      閉じる
+                    </button>
+                  </div>
+                </div>
+                {statusMsg && (
+                  <p className="max-w-7xl mx-auto mt-2 text-xs text-gray-600">{statusMsg}</p>
+                )}
+              </div>
+            )}
           </header>
 
-          {showSyncModal && (
-            <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                  <h3 className="text-base font-bold text-white">
-                    Googleスプレッドシート共有設定
-                  </h3>
-                  <button
-                    onClick={() => setShowSyncModal(false)}
-                    className="text-slate-400 hover:text-white text-sm"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Googleスプレッドシートの「Apps Script」で発行したウェブアプリURLを貼り付けると、「Log」シート（5行目以降・A〜H列）と自動同期され、「Result Bord」シートの集計表とも連動します。
+          {/* メインコンテンツ */}
+          <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
+            {/* ブランドメッセージ帯 */}
+            <div className="bg-white rounded-xl border border-gray-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-5 bg-[#F97316] rounded-xs"></span>
+                <p className="text-xs sm:text-sm font-bold text-gray-800">
+                  #ゲームの熱狂を、一生モノの『強さ』に変える。 ― 分解・理解・改善ログ
                 </p>
-                <form onSubmit={handleSaveGasConfig} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1">
-                      Google Apps Script ウェブアプリ URL
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="https://script.google.com/macros/s/xxxxxx/exec"
-                      value={tempUrl}
-                      onChange={(e) => setTempUrl(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-cyan-400"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setTempUrl("")}
-                      className="px-3 py-2 text-xs rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
-                    >
-                      クリア（ローカル戻し）
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-2 text-xs font-bold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400"
-                    >
-                      URLを保存して連携
-                    </button>
-                  </div>
-                </form>
+              </div>
+              <div className="text-xs font-bold text-gray-500">
+                総記録ファイト数：<span className="text-gray-900 text-sm font-black">{stats.overall.total}</span> 件
               </div>
             </div>
-          )}
 
-          <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-8">
-            {/* Quick Input Panel */}
-            <section className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-800">
-                <h2 className="text-base font-bold text-cyan-400 flex items-center gap-2">
-                  <span>＋ 新規ファイト記録</span>
-                </h2>
-                <p className="text-xs text-slate-400">
-                  ※戦闘が起きた試合のみ記録。起点は迷ったら「一番最初の崩れ」を1つ選択。
-                </p>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* 左カラム：ファイト記録入力フォーム（4カラム幅） */}
+              <div className="lg:col-span-4">
+                <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden sticky top-20">
+                  <div className="bg-gray-900 px-5 py-3.5 flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                      <span className="text-[#F97316] font-black">＋</span>
+                      新規ファイト記録
+                    </h2>
+                    <span className="text-[11px] text-gray-400">Logシートへ自動反映</span>
+                  </div>
+
+                  <form onSubmit={handleAddLog} className="p-5 space-y-4">
+                    {/* 日付・試合 */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1">日付・試合</label>
+                      <input
+                        type="text"
+                        value={match}
+                        onChange={(e) => setMatch(e.target.value)}
+                        placeholder="例: 12/10 R1"
+                        className="w-full px-3 py-2 rounded-lg bg-gray-50 border border-gray-300 text-sm text-gray-900 focus:outline-none focus:bg-white focus:border-[#F97316]"
+                      />
+                    </div>
+
+                    {/* 状況（攻め・受け） */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">状況（攻め / 受け）</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {MASTER.situation.map((item) => (
+                          <button
+                            type="button"
+                            key={item}
+                            onClick={() => setSituation(item)}
+                            className={`py-2 rounded-lg text-xs font-bold border transition ${
+                              situation === item
+                                ? "bg-gray-900 text-white border-gray-900"
+                                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 結果 */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">結果</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {MASTER.result.map((item) => {
+                          let activeStyle = "bg-gray-900 text-white border-gray-900";
+                          if (result === item && item === "勝ち") activeStyle = "bg-emerald-600 text-white border-emerald-600";
+                          if (result === item && item === "負け") activeStyle = "bg-red-600 text-white border-red-600";
+                          if (result === item && item === "漁夫負け") activeStyle = "bg-amber-500 text-white border-amber-500";
+                          return (
+                            <button
+                              type="button"
+                              key={item}
+                              onClick={() => setResult(item)}
+                              className={`py-2 rounded-lg text-xs font-bold border transition ${
+                                result === item
+                                  ? activeStyle
+                                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                              }`}
+                            >
+                              {item}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 起点（主因） */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">起点（勝敗の主因）</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {MASTER.cause.map((item) => (
+                          <button
+                            type="button"
+                            key={item}
+                            onClick={() => setCause(item)}
+                            className={`px-2.5 py-2 rounded-lg text-xs font-bold border text-left transition ${
+                              cause === item
+                                ? "bg-[#F97316] text-white border-[#F97316]"
+                                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 交戦時間 */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">交戦時間</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {MASTER.duration.map((item) => (
+                          <button
+                            type="button"
+                            key={item}
+                            onClick={() => setDuration(item)}
+                            className={`py-2 rounded-lg text-xs font-bold border transition ${
+                              duration === item
+                                ? "bg-gray-900 text-white border-gray-900"
+                                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 地形・距離 */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">地形・距離</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {MASTER.terrain.map((item) => (
+                          <button
+                            type="button"
+                            key={item}
+                            onClick={() => setTerrain(item)}
+                            className={`px-2.5 py-2 rounded-lg text-xs font-bold border text-left transition ${
+                              terrain === item
+                                ? "bg-gray-900 text-white border-gray-900"
+                                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 先手 */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5">先手（起点有利）</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {MASTER.initiative.map((item) => (
+                          <button
+                            type="button"
+                            key={item}
+                            onClick={() => setInitiative(item)}
+                            className={`py-2 rounded-lg text-xs font-bold border transition ${
+                              initiative === item
+                                ? "bg-gray-900 text-white border-gray-900"
+                                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* メモ */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1">メモ（振り返り補足）</label>
+                      <input
+                        type="text"
+                        value={memo}
+                        onChange={(e) => setMemo(e.target.value)}
+                        placeholder="例: カバー遅れ、ウルト合わせなど"
+                        className="w-full px-3 py-2 rounded-lg bg-gray-50 border border-gray-300 text-sm text-gray-900 focus:outline-none focus:bg-white focus:border-[#F97316]"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="w-full py-3 rounded-lg bg-[#F97316] hover:bg-orange-600 text-white font-black text-sm tracking-wide shadow-sm transition flex items-center justify-center gap-1.5"
+                    >
+                      <span>＋ ファイト結果を記録する</span>
+                    </button>
+                  </form>
+                </div>
               </div>
 
-              <form onSubmit={handleAdd} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      日付・試合
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="例: 12/10 R4"
-                      value={form.match}
-                      onChange={(e) => setForm({ ...form, match: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      状況（攻/受）
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {MASTER.situation.map((opt) => (
-                        <button
-                          type="button"
-                          key={opt}
-                          onClick={() => setForm({ ...form, situation: opt })}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold border transition ${
-                            form.situation === opt
-                              ? "bg-cyan-500 text-slate-950 border-cyan-400"
-                              : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      結果
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {MASTER.result.map((opt) => (
-                        <button
-                          type="button"
-                          key={opt}
-                          onClick={() => setForm({ ...form, result: opt })}
-                          className={`py-2 px-1 rounded-lg text-xs font-bold border transition ${
-                            form.result === opt
-                              ? opt === "勝ち"
-                                ? "bg-emerald-500 text-slate-950 border-emerald-400"
-                                : opt === "負け"
-                                ? "bg-rose-500 text-white border-rose-400"
-                                : "bg-amber-500 text-slate-950 border-amber-400"
-                              : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      交戦時間
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {MASTER.duration.map((opt) => (
-                        <button
-                          type="button"
-                          key={opt}
-                          onClick={() => setForm({ ...form, duration: opt })}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold border transition ${
-                            form.duration === opt
-                              ? "bg-cyan-500 text-slate-950 border-cyan-400"
-                              : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      起点（主因）
-                    </label>
-                    <select
-                      value={form.cause}
-                      onChange={(e) => setForm({ ...form, cause: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    >
-                      {MASTER.cause.map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      地形・距離
-                    </label>
-                    <select
-                      value={form.terrain}
-                      onChange={(e) => setForm({ ...form, terrain: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    >
-                      {MASTER.terrain.map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                      先手（起点有利）
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {MASTER.initiative.map((opt) => (
-                        <button
-                          type="button"
-                          key={opt}
-                          onClick={() => setForm({ ...form, initiative: opt })}
-                          className={`py-2 px-1 rounded-lg text-xs font-bold border transition ${
-                            form.initiative === opt
-                              ? "bg-cyan-500 text-slate-950 border-cyan-400"
-                              : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="text"
-                    placeholder="メモ（振り返り補足：例 ウルト合わせ遅れ、カバー位置など）"
-                    value={form.memo}
-                    onChange={(e) => setForm({ ...form, memo: e.target.value })}
-                    className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400"
-                  />
-                  <button
-                    type="submit"
-                    className="px-6 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-sm tracking-wide transition shadow-lg shadow-cyan-500/20"
-                  >
-                    ログを追加する
-                  </button>
-                </div>
-              </form>
-            </section>
-
-            {activeTab === "dashboard" ? (
-              <div className="space-y-8">
-                {/* 1. Overall & Attack/Defense (Result Bord 準拠の列順: 総ファイト数 / 勝利数 / 敗北数 / 勝率 / 漁夫負け数) */}
-                <section className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="px-5 py-3.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
-                    <h3 className="font-bold text-white text-sm sm:text-base">
-                      ■ 1. 全体戦績 ＆ 攻め・受け別の勝率比較
+              {/* 右カラム：自動集計ダッシュボード（8カラム幅） */}
+              <div className="lg:col-span-8 space-y-6">
+                {/* 1. 全体戦績 ＆ 攻め・受け別の勝率比較 */}
+                <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
+                    <h3 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F97316]"></span>
+                      1. 全体戦績 ＆ 攻め・受け別の勝率比較
                     </h3>
-                    <span className="text-xs text-slate-400">勝率40%未満: 赤 / 60%以上: 緑</span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left">
-                      <thead className="bg-slate-950/80 text-slate-400 text-xs uppercase">
+                    <table className="w-full text-xs sm:text-sm text-left">
+                      <thead className="bg-gray-900 text-white text-xs">
                         <tr>
-                          <th className="px-5 py-3">区分</th>
-                          <th className="px-4 py-3 text-right">総ファイト数</th>
-                          <th className="px-4 py-3 text-right">勝利数</th>
-                          <th className="px-4 py-3 text-right">敗北数</th>
-                          <th className="px-4 py-3 text-right">勝率</th>
-                          <th className="px-5 py-3 text-right">漁夫負け数</th>
+                          <th className="px-4 py-2.5 font-bold">区分</th>
+                          <th className="px-4 py-2.5 font-bold text-right">総ファイト数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝利数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">敗北数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝率</th>
+                          <th className="px-4 py-2.5 font-bold text-right">漁夫負け数</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/80">
+                      <tbody className="divide-y divide-gray-200">
                         {[
-                          { label: "全体合計", data: stats.overall, highlight: true },
-                          { label: "攻め", data: stats.attack, highlight: false },
-                          { label: "受け", data: stats.defense, highlight: false },
+                          { label: "全体合計", data: stats.overall, bold: true },
+                          { label: "攻め", data: stats.offense, bold: false },
+                          { label: "受け", data: stats.defense, bold: false }
                         ].map((row) => (
-                          <tr
-                            key={row.label}
-                            className={row.highlight ? "bg-slate-800/40 font-bold" : "hover:bg-slate-800/20"}
-                          >
-                            <td className="px-5 py-3 text-white">{row.label}</td>
+                          <tr key={row.label} className={row.bold ? "bg-gray-50 font-bold" : "hover:bg-gray-50"}>
+                            <td className="px-4 py-3 text-gray-900">{row.label}</td>
                             <td className="px-4 py-3 text-right">{row.data.total}</td>
-                            <td className="px-4 py-3 text-right text-emerald-400">{row.data.wins}</td>
-                            <td className="px-4 py-3 text-right text-rose-400">{row.data.losses}</td>
+                            <td className="px-4 py-3 text-right text-emerald-700 font-semibold">{row.data.win}</td>
+                            <td className="px-4 py-3 text-right text-red-700 font-semibold">{row.data.lose}</td>
                             <td className="px-4 py-3 text-right">
-                              <span
-                                className={`inline-block px-2.5 py-0.5 rounded text-xs ${
-                                  row.highlight
-                                    ? "text-cyan-300 font-black"
-                                    : winRateBadge(row.data.total, row.data.winRate)
-                                }`}
-                              >
+                              <span className={`px-2 py-0.5 rounded text-xs ${getWinRateBadge(row.data.winRate, row.data.total)}`}>
                                 {row.data.winRate.toFixed(1)}%
                               </span>
                             </td>
-                            <td className="px-5 py-3 text-right text-amber-400">{row.data.thirdParty}</td>
+                            <td className="px-4 py-3 text-right text-amber-700 font-semibold">{row.data.thirdParty}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                </section>
+                </div>
 
-                {/* 2. Weakness Analysis (Result Bord 準拠の列順: 発生総数 / 勝利数 / 敗北＋漁夫負け / 勝率 / 敗因占拠率) */}
-                <section className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="px-5 py-3.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
-                    <h3 className="font-bold text-white text-sm sm:text-base">
-                      ■ 2. 弱点分析：負け・漁夫負けの起点（主因）内訳
+                {/* 2. 弱点分析：負け・漁夫負けの起点（主因）内訳 */}
+                <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
+                    <h3 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F97316]"></span>
+                      2. 弱点分析：負け・漁夫負けの起点（主因）内訳
                     </h3>
-                    <span className="text-xs text-rose-400 font-semibold">敗因占拠率30%以上で警告強調</span>
+                    <span className="text-[11px] text-gray-500 font-medium">敗因占拠率 30%以上で赤強調</span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left">
-                      <thead className="bg-slate-950/80 text-slate-400 text-xs uppercase">
+                    <table className="w-full text-xs sm:text-sm text-left">
+                      <thead className="bg-gray-900 text-white text-xs">
                         <tr>
-                          <th className="px-5 py-3">起点（パターン）</th>
-                          <th className="px-4 py-3 text-right">発生総数</th>
-                          <th className="px-4 py-3 text-right">勝利数</th>
-                          <th className="px-4 py-3 text-right">敗北＋漁夫負け</th>
-                          <th className="px-4 py-3 text-right">勝率</th>
-                          <th className="px-5 py-3 text-right">敗因占拠率</th>
+                          <th className="px-4 py-2.5 font-bold">起点（パターン）</th>
+                          <th className="px-4 py-2.5 font-bold text-right">発生総数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝利数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">敗北＋漁夫負け</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝率</th>
+                          <th className="px-4 py-2.5 font-bold text-right">敗因占拠率</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/80">
+                      <tbody className="divide-y divide-gray-200">
                         {stats.causes.map((c) => (
-                          <tr key={c.name} className="hover:bg-slate-800/20">
-                            <td className="px-5 py-3 font-bold text-slate-100">{c.name}</td>
+                          <tr key={c.name} className="hover:bg-gray-50">
+                            <td className="px-4 py-3 font-bold text-gray-900">{c.name}</td>
                             <td className="px-4 py-3 text-right">{c.total}</td>
-                            <td className="px-4 py-3 text-right text-emerald-400">{c.wins}</td>
-                            <td className="px-4 py-3 text-right font-semibold text-rose-300">
-                              {c.nonWins}
+                            <td className="px-4 py-3 text-right">{c.win}</td>
+                            <td className="px-4 py-3 text-right font-semibold">{c.lossCount}</td>
+                            <td className="px-4 py-3 text-right">
+                              <span className={`px-2 py-0.5 rounded text-xs ${getWinRateBadge(c.winRate, c.total)}`}>
+                                {c.winRate.toFixed(1)}%
+                              </span>
                             </td>
-                            <td className="px-4 py-3 text-right text-slate-300">
-                              {c.winRate.toFixed(1)}%
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <span
-                                className={`inline-block px-2.5 py-0.5 rounded text-xs ${lossShareBadge(
-                                  c.nonWins,
-                                  c.lossShare
-                                )}`}
-                              >
+                            <td className="px-4 py-3 text-right">
+                              <span className={`px-2 py-0.5 rounded text-xs ${getLossShareBadge(c.lossShare, c.lossCount)}`}>
                                 {c.lossShare.toFixed(1)}%
                               </span>
                             </td>
@@ -837,180 +816,152 @@
                       </tbody>
                     </table>
                   </div>
-                </section>
-
-                {/* 3 & 4 Grid (Result Bord 準拠の列順) */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* 3. Terrain: 発生数 / 勝利数 / 敗北＋漁夫負け / 勝率 / 漁夫負け率 */}
-                  <section className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="px-5 py-3.5 bg-slate-900 border-b border-slate-800">
-                      <h3 className="font-bold text-white text-sm sm:text-base">
-                        ■ 3. 地形・距離別の勝率
-                      </h3>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm text-left">
-                        <thead className="bg-slate-950/80 text-slate-400 text-xs">
-                          <tr>
-                            <th className="px-4 py-3">地形・距離</th>
-                            <th className="px-3 py-3 text-right">発生数</th>
-                            <th className="px-3 py-3 text-right">勝利数</th>
-                            <th className="px-3 py-3 text-right">敗＋漁夫</th>
-                            <th className="px-3 py-3 text-right">勝率</th>
-                            <th className="px-4 py-3 text-right">漁夫負け率</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/80">
-                          {stats.terrains.map((t) => (
-                            <tr key={t.name} className="hover:bg-slate-800/20">
-                              <td className="px-4 py-3 font-bold text-slate-100">{t.name}</td>
-                              <td className="px-3 py-3 text-right">{t.total}</td>
-                              <td className="px-3 py-3 text-right text-emerald-400">{t.wins}</td>
-                              <td className="px-3 py-3 text-right text-rose-300">{t.nonWins}</td>
-                              <td className="px-3 py-3 text-right">
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded text-xs ${winRateBadge(
-                                    t.total,
-                                    t.winRate
-                                  )}`}
-                                >
-                                  {t.winRate.toFixed(1)}%
-                                </span>
-                              </td>
-                              <td className="px-4 py-3 text-right text-amber-300">
-                                {t.thirdPartyRate.toFixed(1)}%
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-
-                  {/* 4. Conditions: 発生数 / 勝利数 / 敗北数 / 勝率 / 漁夫負け数 */}
-                  <section className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="px-5 py-3.5 bg-slate-900 border-b border-slate-800">
-                      <h3 className="font-bold text-white text-sm sm:text-base">
-                        ■ 4. 交戦時間 ＆ 先手有利別の勝率
-                      </h3>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm text-left">
-                        <thead className="bg-slate-950/80 text-slate-400 text-xs">
-                          <tr>
-                            <th className="px-4 py-3">条件カテゴリ</th>
-                            <th className="px-3 py-3 text-right">発生数</th>
-                            <th className="px-3 py-3 text-right">勝利数</th>
-                            <th className="px-3 py-3 text-right">敗北数</th>
-                            <th className="px-3 py-3 text-right">勝率</th>
-                            <th className="px-4 py-3 text-right">漁夫負け数</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/80">
-                          {stats.conditions.map((cond) => (
-                            <tr key={cond.label} className="hover:bg-slate-800/20">
-                              <td className="px-4 py-3 font-bold text-slate-100">{cond.label}</td>
-                              <td className="px-3 py-3 text-right">{cond.total}</td>
-                              <td className="px-3 py-3 text-right text-emerald-400">{cond.wins}</td>
-                              <td className="px-3 py-3 text-right text-rose-400">{cond.losses}</td>
-                              <td className="px-3 py-3 text-right">
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded text-xs ${winRateBadge(
-                                    cond.total,
-                                    cond.winRate
-                                  )}`}
-                                >
-                                  {cond.winRate.toFixed(1)}%
-                                </span>
-                              </td>
-                              <td className="px-4 py-3 text-right text-amber-400">
-                                {cond.thirdParty}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
                 </div>
-              </div>
-            ) : (
-              /* Logs Table View */
-              <section className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
-                <div className="px-5 py-3.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
-                  <h3 className="font-bold text-white text-sm sm:text-base">
-                    ■ ファイト記録ログ一覧（Logシート連動）
-                  </h3>
-                  {!gasUrl && (
-                    <button
-                      onClick={handleResetSample}
-                      className="text-xs text-slate-400 hover:text-slate-200 underline"
-                    >
-                      サンプル3件に戻す
-                    </button>
-                  )}
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-950/80 text-slate-400 text-xs">
-                      <tr>
-                        <th className="px-4 py-3">日付・試合</th>
-                        <th className="px-3 py-3">状況</th>
-                        <th className="px-3 py-3">結果</th>
-                        <th className="px-3 py-3">起点（主因）</th>
-                        <th className="px-3 py-3">交戦時間</th>
-                        <th className="px-3 py-3">地形・距離</th>
-                        <th className="px-3 py-3">先手</th>
-                        <th className="px-4 py-3">メモ</th>
-                        <th className="px-3 py-3 text-center">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80">
-                      {logs.length === 0 ? (
+
+                {/* 3. 地形・距離別の勝率 */}
+                <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-gray-200">
+                    <h3 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F97316]"></span>
+                      3. 地形・距離別の勝率
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs sm:text-sm text-left">
+                      <thead className="bg-gray-900 text-white text-xs">
                         <tr>
-                          <td colSpan="9" className="px-4 py-8 text-center text-slate-500">
-                            記録データがありません。上のフォームから追加してください。
-                          </td>
+                          <th className="px-4 py-2.5 font-bold">地形・距離</th>
+                          <th className="px-4 py-2.5 font-bold text-right">発生数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝利数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">敗北＋漁夫負け</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝率</th>
+                          <th className="px-4 py-2.5 font-bold text-right">漁夫負け率</th>
                         </tr>
-                      ) : (
-                        logs.map((log) => (
-                          <tr key={log.id} className="hover:bg-slate-800/30">
-                            <td className="px-4 py-3 font-semibold text-white whitespace-nowrap">
-                              {log.match}
-                            </td>
-                            <td className="px-3 py-3 whitespace-nowrap">{log.situation}</td>
-                            <td className="px-3 py-3 whitespace-nowrap">
-                              <span
-                                className={`px-2 py-0.5 rounded text-xs font-bold border ${resultPill(
-                                  log.result
-                                )}`}
-                              >
-                                {log.result}
+                      </thead>
+                      <tbody className="divide-y divide-gray-200">
+                        {stats.terrains.map((t) => (
+                          <tr key={t.name} className="hover:bg-gray-50">
+                            <td className="px-4 py-3 font-bold text-gray-900">{t.name}</td>
+                            <td className="px-4 py-3 text-right">{t.total}</td>
+                            <td className="px-4 py-3 text-right">{t.win}</td>
+                            <td className="px-4 py-3 text-right">{t.lossCount}</td>
+                            <td className="px-4 py-3 text-right">
+                              <span className={`px-2 py-0.5 rounded text-xs ${getWinRateBadge(t.winRate, t.total)}`}>
+                                {t.winRate.toFixed(1)}%
                               </span>
                             </td>
-                            <td className="px-3 py-3 whitespace-nowrap text-slate-200">{log.cause}</td>
-                            <td className="px-3 py-3 whitespace-nowrap text-slate-300">{log.duration}</td>
-                            <td className="px-3 py-3 whitespace-nowrap text-slate-300">{log.terrain}</td>
-                            <td className="px-3 py-3 whitespace-nowrap text-slate-300">{log.initiative}</td>
-                            <td className="px-4 py-3 text-slate-400 max-w-xs truncate" title={log.memo}>
-                              {log.memo || "-"}
-                            </td>
-                            <td className="px-3 py-3 text-center">
-                              <button
-                                onClick={() => handleDelete(log)}
-                                className="text-xs text-slate-500 hover:text-rose-400 transition"
-                              >
-                                削除
-                              </button>
+                            <td className="px-4 py-3 text-right text-gray-700">
+                              {t.thirdPartyRate.toFixed(1)}%
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </section>
-            )}
+
+                {/* 4. 交戦時間 ＆ 先手有利別の勝率 */}
+                <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-gray-200">
+                    <h3 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F97316]"></span>
+                      4. 交戦時間 ＆ 先手有利別の勝率
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs sm:text-sm text-left">
+                      <thead className="bg-gray-900 text-white text-xs">
+                        <tr>
+                          <th className="px-4 py-2.5 font-bold">条件カテゴリ</th>
+                          <th className="px-4 py-2.5 font-bold text-right">発生数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝利数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">敗北数</th>
+                          <th className="px-4 py-2.5 font-bold text-right">勝率</th>
+                          <th className="px-4 py-2.5 font-bold text-right">漁夫負け数</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200">
+                        {stats.conditions.map((cond) => (
+                          <tr key={cond.label} className="hover:bg-gray-50">
+                            <td className="px-4 py-3 font-bold text-gray-900">{cond.label}</td>
+                            <td className="px-4 py-3 text-right">{cond.total}</td>
+                            <td className="px-4 py-3 text-right">{cond.win}</td>
+                            <td className="px-4 py-3 text-right">{cond.lose}</td>
+                            <td className="px-4 py-3 text-right">
+                              <span className={`px-2 py-0.5 rounded text-xs ${getWinRateBadge(cond.winRate, cond.total)}`}>
+                                {cond.winRate.toFixed(1)}%
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right">{cond.thirdParty}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 下部：記録ログ一覧 */}
+            <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
+                <h3 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-gray-900"></span>
+                  記録ログ一覧（最新順）
+                </h3>
+                <span className="text-xs text-gray-500">全 {logs.length} 件</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-gray-100 text-gray-700 border-b border-gray-200">
+                    <tr>
+                      <th className="px-4 py-2.5 font-bold">日付・試合</th>
+                      <th className="px-4 py-2.5 font-bold">状況</th>
+                      <th className="px-4 py-2.5 font-bold">結果</th>
+                      <th className="px-4 py-2.5 font-bold">起点（主因）</th>
+                      <th className="px-4 py-2.5 font-bold">時間</th>
+                      <th className="px-4 py-2.5 font-bold">地形・距離</th>
+                      <th className="px-4 py-2.5 font-bold">先手</th>
+                      <th className="px-4 py-2.5 font-bold">メモ</th>
+                      <th className="px-4 py-2.5 font-bold text-center">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {[...logs].map((log, originalIdx) => ({ log, originalIdx })).reverse().map(({ log, originalIdx }) => {
+                      let badgeColor = "bg-gray-100 text-gray-800";
+                      if (log.result === "勝ち") badgeColor = "bg-emerald-100 text-emerald-800";
+                      if (log.result === "負け") badgeColor = "bg-red-100 text-red-800";
+                      if (log.result === "漁夫負け") badgeColor = "bg-amber-100 text-amber-800";
+
+                      return (
+                        <tr key={originalIdx} className="hover:bg-gray-50">
+                          <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{log.match}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{log.situation}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <span className={`px-2 py-0.5 rounded font-bold ${badgeColor}`}>
+                              {log.result}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 font-bold text-gray-800 whitespace-nowrap">{log.cause}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{log.duration}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{log.terrain}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{log.initiative}</td>
+                          <td className="px-4 py-2.5 text-gray-600 max-w-xs truncate">{log.memo}</td>
+                          <td className="px-4 py-2.5 text-center">
+                            <button
+                              onClick={() => handleDeleteLog(originalIdx)}
+                              className="text-gray-400 hover:text-red-600 font-bold px-2 py-1 rounded transition"
+                            >
+                              削除
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </main>
         </div>
       );
