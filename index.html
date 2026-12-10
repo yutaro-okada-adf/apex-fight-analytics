@@ -195,8 +195,12 @@
       // 新規ファイト追加
       const handleAddLog = async (e) => {
         e.preventDefault();
+        const matchLabel = match.trim() || "未記入";
+        const confirmText = `以下の内容で記録しますか？\n\n・試合：${matchLabel}\n・状況：${situation} ／ 結果：${result}\n・起点：${cause}\n・時間：${duration} ／ 地形：${terrain}`;
+        if (!window.confirm(confirmText)) return;
+
         const newEntry = {
-          match: match.trim() || "未記入",
+          match: matchLabel,
           situation,
           result,
           cause,
@@ -455,7 +459,7 @@
                     <span>{loading ? "同期中..." : "↻ 最新データ取得"}</span>
                   </button>
                 ) : (
-                  <span className="px-2.5 py-1 rounded text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                  <span className="px-2.5 py-1 rounded text-[11px] font-bold bg-gray-100 text-gray-800 border border-gray-300">
                     ローカル保存モード
                   </span>
                 )}
