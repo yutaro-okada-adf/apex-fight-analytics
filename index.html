@@ -28,23 +28,16 @@
     const { useState, useEffect, useMemo } = React;
 
     // =========================================================================
-    // ★ 1. チームログインアカウント＆システム設定（ここを自由に編集できます）
-    // =========================================================================
     const TEAM_USERS = [
       { id: "coach", pass: "addform2026", name: "コーチ" },
       { id: "player1", pass: "apex1111", name: "選手A" },
       { id: "analyst", pass: "data9999", name: "アナリスト" }
     ];
 
-    // 24時間ごとに再ログインを要求する設定（ミリ秒）
     const SESSION_DURATION_MS = 24 * 60 * 60 * 1000;
 
-    // Google Apps Script のウェブアプリURLをここに貼ると全員自動で繋がります
     const DEFAULT_GAS_URL = "";
 
-    // =========================================================================
-    // ★ 2. 選択肢マスタ（Excelの「Master」シートと同じ項目）
-    // =========================================================================
     const MASTER = {
       situation: ["攻め", "受け"],
       result: ["勝ち", "負け", "漁夫負け"],
@@ -73,7 +66,7 @@
     ];
 
     function App() {
-      // --- 認証状態（24時間有効期限チェック付き） ---
+      // ------
       const [currentUser, setCurrentUser] = useState(() => {
         const saved = localStorage.getItem("addform_apex_user_v3");
         if (!saved) return null;
@@ -93,7 +86,6 @@
       const [passInput, setPassInput] = useState("");
       const [authError, setAuthError] = useState(false);
 
-      // 画面を開きっぱなしでも24時間経過したら自動ロック
       useEffect(() => {
         if (!currentUser) return;
         const timer = setInterval(() => {
@@ -273,7 +265,6 @@
       };
 
       // =========================================================================
-      // ★ 3. 自動集計ロジック（Result Bord と完全一致）
       // =========================================================================
       const stats = useMemo(() => {
         const calcRate = (num, den) => (den === 0 ? 0 : (num / den) * 100);
@@ -384,7 +375,7 @@
                       type="text"
                       value={idInput}
                       onChange={(e) => setIdInput(e.target.value)}
-                      placeholder="例: coach"
+                      placeholder="ID"
                       className="w-full px-4 py-3 rounded-lg bg-gray-50 border border-gray-300 text-gray-900 text-sm focus:outline-none focus:bg-white focus:border-[#F97316] transition"
                       required
                     />
@@ -397,7 +388,7 @@
                       type="password"
                       value={passInput}
                       onChange={(e) => setPassInput(e.target.value)}
-                      placeholder="パスワードを入力"
+                      placeholder="Password"
                       className="w-full px-4 py-3 rounded-lg bg-gray-50 border border-gray-300 text-gray-900 text-sm focus:outline-none focus:bg-white focus:border-[#F97316] transition"
                       required
                     />
@@ -413,13 +404,13 @@
                     type="submit"
                     className="w-full py-3.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white font-bold text-sm tracking-wide transition flex items-center justify-center gap-2 shadow-sm"
                   >
-                    <span>ダッシュボードへログイン</span>
+                    <span>ログイン</span>
                     <span className="text-[#F97316] font-black">＋</span>
                   </button>
                 </form>
 
                 <p className="mt-6 text-center text-[11px] text-gray-400">
-                  ※ セキュリティ保護のため24時間ごとに再認証が必要です
+                  ※ パスワードを忘れた場合は管理者へ連絡ください
                 </p>
               </div>
             </div>
@@ -464,23 +455,6 @@
                   </span>
                 )}
 
-                <button
-                  onClick={() => {
-                    setTempGasUrl(gasUrl);
-                    setShowSettings(!showSettings);
-                  }}
-                  className="px-3 py-1.5 rounded-md text-xs font-bold bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 transition"
-                >
-                  ⚙ 連携設定
-                </button>
-
-                <button
-                  onClick={handleDownloadCSV}
-                  className="px-3 py-1.5 rounded-md text-xs font-bold bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 transition"
-                >
-                  CSV出力
-                </button>
-
                 {/* ログイン中ユーザー＆ログアウト */}
                 <div className="flex items-center gap-2 pl-2 border-l border-gray-200">
                   <span className="text-xs font-bold text-gray-700">
@@ -496,47 +470,7 @@
               </div>
             </div>
 
-            {/* スプレッドシートURL設定パネル */}
-            {showSettings && (
-              <div className="bg-gray-50 border-t border-gray-200 px-4 sm:px-6 py-4">
-                <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                  <div className="flex-1">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">
-                      Google Apps Script ウェブアプリURL（複数人共有用）
-                    </label>
-                    <input
-                      type="text"
-                      value={tempGasUrl}
-                      onChange={(e) => setTempGasUrl(e.target.value)}
-                      placeholder="https://script.google.com/macros/s/...../exec"
-                      className="w-full px-3 py-2 rounded-md bg-white border border-gray-300 text-xs text-gray-900 focus:outline-none focus:border-[#F97316]"
-                    />
-                  </div>
-                  <div className="flex items-end gap-2">
-                    <button
-                      onClick={() => {
-                        localStorage.setItem("addform_gas_url", tempGasUrl.trim());
-                        setGasUrl(tempGasUrl.trim());
-                        setShowSettings(false);
-                      }}
-                      className="px-4 py-2 rounded-md bg-[#F97316] hover:bg-orange-600 text-white text-xs font-bold transition"
-                    >
-                      保存して接続
-                    </button>
-                    <button
-                      onClick={() => setShowSettings(false)}
-                      className="px-3 py-2 rounded-md bg-white border border-gray-300 text-gray-600 text-xs font-bold"
-                    >
-                      閉じる
-                    </button>
-                  </div>
-                </div>
-                {statusMsg && (
-                  <p className="max-w-7xl mx-auto mt-2 text-xs text-gray-600">{statusMsg}</p>
-                )}
-              </div>
-            )}
-          </header>
+
 
           {/* メインコンテンツ */}
           <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
@@ -545,7 +479,7 @@
               <div className="flex items-center gap-2">
                 <span className="w-2 h-5 bg-[#F97316] rounded-xs"></span>
                 <p className="text-xs sm:text-sm font-bold text-gray-800">
-                  #ゲームの熱狂を、一生モノの『強さ』に変える。 ― 分解・理解・改善ログ
+                  #ゲームの熱狂を、一生モノの『強さ』に変える。
                 </p>
               </div>
               <div className="text-xs font-bold text-gray-500">
@@ -554,7 +488,7 @@
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* 左カラム：ファイト記録入力フォーム（4カラム幅） */}
+              {/* 左カラム：Fight Log Form（4カラム幅） */}
               <div className="lg:col-span-4">
                 <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden sticky top-20">
                   <div className="bg-gray-900 px-5 py-3.5 flex items-center justify-between">
